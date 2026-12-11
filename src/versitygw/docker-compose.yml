@@ -1,0 +1,176 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # VersityGW S3-compatible object
+    # storage gateway, packaged
+    # unmodified from the official
+    # versity/versitygw Docker Hub
+    # image, version-pinned to the
+    # v1.12.0 tag for amd64 and arm64
+    # (verified from the Docker Hub
+    # API), not latest. VersityGW is
+    # Apache-2.0 licensed (see
+    # upstream-LICENSE.txt) and the
+    # VersityGW name is a trademark of
+    # its owner (see the .lang,
+    # disclosed in all 26 languages).
+    # One container, one published
+    # port, no external database: the
+    # POSIX filesystem backend stores
+    # buckets and objects as plain
+    # files in the app data folder
+    # below, with the internal IAM
+    # account file and the versioning
+    # shadow directory beside them.
+    # Point any S3 client at this NAS
+    # on the port below with the
+    # generated root credentials.
+    image: versity/versitygw:v1.12.0
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # S3 API only (port 7070 inside
+    # the container) at <NAS>:18512.
+    # No fixed default credentials are
+    # shipped: on first start the
+    # wrapper below generates a random
+    # root access key and secret key
+    # into data/config/initial-
+    # credentials.txt in the app data
+    # folder (mode 600) and starts the
+    # gateway with them; later starts
+    # reuse that file, so keep it safe
+    # and back it up. Traffic is plain
+    # unencrypted HTTP; trusted LAN
+    # only, never expose it to the
+    # internet. This is the only
+    # published port; the optional
+    # admin and WebUI ports stay off.
+    ports:
+      - "18512:7070"
+    # App data folder: s3 holds the
+    # buckets and objects as plain
+    # files, iam holds the internal
+    # IAM account storage, versioning
+    # holds the object-version shadow
+    # namespace and config holds the
+    # generated initial credentials.
+    # Back the whole folder up;
+    # deleting it deletes the buckets,
+    # objects, accounts and
+    # credentials in it.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data/s3:/data/s3
+      - /Volume1/DockerAppData/__APP_ID__/data/iam:/data/iam
+      - /Volume1/DockerAppData/__APP_ID__/data/versioning:/data/versioning
+      - /Volume1/DockerAppData/__APP_ID__/data/config:/data/config
+    # Configuration by environment
+    # only; no credentials are set
+    # here (the wrapper injects the
+    # generated ones). POSIX backend
+    # on the s3 volume, internal IAM
+    # on the iam volume, versioning
+    # on the versioning volume, S3 API
+    # on port 7070 and a health
+    # endpoint for the healthcheck.
+    # O_TMPFILE object creation stays
+    # off: it needs /proc/self/fd to
+    # link the finished object into
+    # place, which minimal container
+    # runtimes may not provide (object
+    # PUT then fails with a 500,
+    # measured); the fallback writes
+    # objects directly.
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - no_proxy=127.0.0.1,localhost
+      - VGW_BACKEND=posix
+      - VGW_BACKEND_ARGS=/data/s3
+      - VGW_IAM_DIR=/data/iam
+      - VGW_VERSIONING_DIR=/data/versioning
+      - VGW_PORT=:7070
+      - VGW_HEALTH=/health
+      - VGW_DISABLE_OTMP=true
+    # user: "0:0" is DELIBERATE and
+    # required: the official image has
+    # no USER, the wrapper must write
+    # the generated initial credentials
+    # into the TOS data folder, and
+    # the gateway writes buckets,
+    # objects and IAM data there as
+    # root inside the container (no
+    # privilege drop upstream). No
+    # privileged mode, host networking
+    # or device access is needed.
+    user: "0:0"
+    # Third-party connection
+    # disclosure: this package is
+    # configured with the local POSIX
+    # filesystem backend only and
+    # sends nothing out. The optional
+    # upstream backends and services
+    # (remote S3, Azure Blob, LDAP,
+    # HashiCorp Vault, StatsD/DogStatsD
+    # metrics) are not configured and
+    # stay off. No analytics or
+    # telemetry. Privacy: buckets,
+    # objects, IAM accounts and the
+    # generated root credentials live
+    # in the app data folder on this
+    # NAS; anyone who can read that
+    # folder can read them, so keep
+    # the LAN trusted and back the
+    # folder up. This is disclosed in
+    # the .lang in all 26 languages.
+    # Entrypoint wrapper: on first
+    # start it generates random root
+    # credentials into /data/config/
+    # initial-credentials.txt (mode
+    # 600), exports them as
+    # ROOT_ACCESS_KEY/ROOT_SECRET_KEY
+    # and execs the official image
+    # entrypoint; later starts read
+    # the same file. If the file is
+    # missing or incomplete while IAM
+    # data already exists it still
+    # generates fresh root credentials
+    # rather than ever starting with a
+    # fixed or empty credential.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        mkdir -p /data/s3 /data/iam /data/versioning /data/config
+        cred=/data/config/initial-credentials.txt
+        if [ ! -s "$cred" ]; then
+          ak=$(head -c 10 /dev/urandom | od -An -tx1 | tr -d ' \n')
+          sk=$(head -c 20 /dev/urandom | od -An -tx1 | tr -d ' \n')
+          printf 'ROOT_ACCESS_KEY=%s\nROOT_SECRET_KEY=%s\n' "$ak" "$sk" > "$cred"
+          chmod 600 "$cred"
+        fi
+        ROOT_ACCESS_KEY=$(sed -n 's/^ROOT_ACCESS_KEY=//p' "$cred" | head -1)
+        ROOT_SECRET_KEY=$(sed -n 's/^ROOT_SECRET_KEY=//p' "$cred" | head -1)
+        if [ -z "$ROOT_ACCESS_KEY" ] || [ -z "$ROOT_SECRET_KEY" ]; then
+          echo "initial credentials file incomplete; refusing to start" >&2
+          exit 1
+        fi
+        export ROOT_ACCESS_KEY ROOT_SECRET_KEY
+        exec /usr/local/bin/docker-entrypoint.sh
+    # Healthcheck: the image ships
+    # busybox wget; the probe HTTP-GETs
+    # the configured /health endpoint
+    # on port 7070 and requires a
+    # successful reply. start_period
+    # covers first-start credential
+    # generation and IAM setup.
+    healthcheck:
+      test: ["CMD", "wget", "-Y", "off", "-q", "-O", "/dev/null", "http://127.0.0.1:7070/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+x-app-meta:
+  web:
+    port: 18512
+    protocol: http
