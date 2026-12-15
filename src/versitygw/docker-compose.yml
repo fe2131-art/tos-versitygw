@@ -91,18 +91,18 @@ services:
       - VGW_PORT=:7070
       - VGW_HEALTH=/health
       - VGW_DISABLE_OTMP=true
-    # user: "0:0" is DELIBERATE and
-    # required: the official image has
-    # no USER, the wrapper must write
-    # the generated initial credentials
-    # into the TOS data folder, and
-    # the gateway writes buckets,
-    # objects and IAM data there as
-    # root inside the container (no
-    # privilege drop upstream). No
-    # privileged mode, host networking
-    # or device access is needed.
-    user: "0:0"
+    # user: "1000:1000": the official
+    # image has no USER, so the
+    # gateway previously ran as root;
+    # the wrapper now writes the
+    # generated initial credentials
+    # into the TOS data folder as uid
+    # 1000 and the gateway writes
+    # buckets, objects and IAM data
+    # there as uid 1000. No privileged
+    # mode, host networking or device
+    # access is needed.
+    user: "1000:1000"
     # Third-party connection
     # disclosure: this package is
     # configured with the local POSIX
@@ -142,15 +142,15 @@ services:
       - |
         mkdir -p /data/s3 /data/iam /data/versioning /data/config
         cred=/data/config/initial-credentials.txt
-        if [ ! -s "$cred" ]; then
+        if [ ! -s "$$cred" ]; then
           ak=$(head -c 10 /dev/urandom | od -An -tx1 | tr -d ' \n')
           sk=$(head -c 20 /dev/urandom | od -An -tx1 | tr -d ' \n')
-          printf 'ROOT_ACCESS_KEY=%s\nROOT_SECRET_KEY=%s\n' "$ak" "$sk" > "$cred"
-          chmod 600 "$cred"
+          printf 'ROOT_ACCESS_KEY=%s\nROOT_SECRET_KEY=%s\n' "$$ak" "$$sk" > "$$cred"
+          chmod 600 "$$cred"
         fi
-        ROOT_ACCESS_KEY=$(sed -n 's/^ROOT_ACCESS_KEY=//p' "$cred" | head -1)
-        ROOT_SECRET_KEY=$(sed -n 's/^ROOT_SECRET_KEY=//p' "$cred" | head -1)
-        if [ -z "$ROOT_ACCESS_KEY" ] || [ -z "$ROOT_SECRET_KEY" ]; then
+        ROOT_ACCESS_KEY=$(sed -n 's/^ROOT_ACCESS_KEY=//p' "$$cred" | head -1)
+        ROOT_SECRET_KEY=$(sed -n 's/^ROOT_SECRET_KEY=//p' "$$cred" | head -1)
+        if [ -z "$$ROOT_ACCESS_KEY" ] || [ -z "$$ROOT_SECRET_KEY" ]; then
           echo "initial credentials file incomplete; refusing to start" >&2
           exit 1
         fi
